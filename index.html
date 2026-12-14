@@ -274,6 +274,12 @@
     </div>
 
     <div class="sec">
+      <h3>Buzón</h3>
+      <p class="hint" id="inboxInfo" style="margin:0 0 10px"></p>
+      <div class="btnrow"><button class="btn2" id="inboxBtn" onclick="toggleInbox()"></button><button class="btn2" id="inboxCopy" onclick="copyInboxKey()" style="display:none">Copiar llave del buzón</button></div>
+    </div>
+
+    <div class="sec">
       <h3>Duplicados</h3>
       <p class="hint" id="dupInfo" style="margin:0 0 10px"></p>
       <div class="btnrow"><button class="btn2" id="dupReset" onclick="resetDup()">Reiniciar aprendizaje</button></div>
@@ -339,7 +345,7 @@ const ACENTOS = ['#e05a5a','#4a8fd4','#3fa66a','#8a6fd1','#d99a1e'];
 const RANK = { alta:0, media:1, baja:2 };
 const K = {
   tasks:'tareas_v2', ambitos:'tareas_ambitos_v1', name:'tareas_username',
-  tema:'tareas_tema', onb:'tareas_onboarded', codigo:'tareas_codigo', push:'tareas_push', widget:'tareas_widget', snapPend:'tareas_widget_pend', acento:'tareas_acento', plegados:'tareas_plegados', ultimo:'tareas_ultimo_grupo', aviso:'tareas_aviso', dupNo:'tareas_dup_no', dupW:'tareas_dup_w',
+  tema:'tareas_tema', onb:'tareas_onboarded', codigo:'tareas_codigo', push:'tareas_push', widget:'tareas_widget', snapPend:'tareas_widget_pend', acento:'tareas_acento', plegados:'tareas_plegados', ultimo:'tareas_ultimo_grupo', aviso:'tareas_aviso', dupNo:'tareas_dup_no', dupW:'tareas_dup_w', buzon:'tareas_buzon',
 };
 
 // ─── ESTADO ──────────────────────────────────────────────────────
@@ -1160,6 +1166,7 @@ function renderSettings() {
   document.getElementById('setNewColor').value = nextColor();
   renderPushInfo();
   renderWidgetInfo();
+  renderInboxInfo();
   renderDupInfo();
 }
 function renderDupInfo() {
@@ -1408,6 +1415,91 @@ async function copyWidgetToken() {
   setTimeout(() => { b.textContent = 'Copiar datos del widget'; }, 2000);
 }
 
+// ─── BUZÓN: tareas que llegan desde fuera ───────────────────────
+// Si está activo, otros programas pueden dejar tareas en el servidor con la
+// llave del buzón (derivada del código, solo permite escribir). La app las
+// recoge al abrirse, al volver al frente y cada dos minutos mientras está abierta.
+const INBOX_API = { add:'/api/inbox/add', pull:'/api/inbox/pull' };
+const inboxOn = () => lsGet(K.buzon) === '1';
+let inboxPulling = false, inboxLast = 0;
+async function inboxToken() {
+  const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('tareas-buzon:' + syncCode()));
+  return Array.from(new Uint8Array(d), b => b.toString(16).padStart(2, '0')).join('');
+}
+async function pullInbox(force, activar) {
+  if (!inboxOn() || inboxPulling) return;
+  if (!force && Date.now() - inboxLast < 120000) return;
+  inboxPulling = true; inboxLast = Date.now();
+  try {
+    const r = await fetch(INBOX_API.pull, { method:'POST', headers:{ 'Content-Type':'application/json' }, body:JSON.stringify({ code:syncCode(), activar:!!activar }) });
+    if (r.ok) {
+      const data = await r.json();
+      // El servidor perdió la marca (por ejemplo, tras 2 años sin uso): se vuelve a activar
+      if (data.activo === false) { inboxPulling = false; return pullInbox(true, true); }
+      if (Array.isArray(data.items) && data.items.length) applyInbox(data.items);
+    }
+  } catch(e) { /* sin red: se reintenta en el próximo tick */ }
+  inboxPulling = false;
+}
+// El grupo se busca por nombre (sin distinguir mayúsculas). Si se nombró uno que
+// no existe, se crea; si no se nombró, va al último grupo usado.
+function inboxGroup(nombre) {
+  const n = String(nombre || '').trim();
+  if (n) {
+    const a = ambitos.find(x => x.nombre.toLowerCase() === n.toLowerCase());
+    if (a) return a.id;
+    const id = 'g' + uid();
+    ambitos.push({ id, nombre:n, color:nextColor() });
+    return id;
+  }
+  const ult = lsGet(K.ultimo);
+  if (ult && getAmbito(ult)) return ult;
+  if (ambitos.length) return ambitos[0].id;
+  ambitos.push({ id:'sin-grupo', nombre:'Sin grupo', color:nextColor() });
+  return 'sin-grupo';
+}
+function applyInbox(items) {
+  const hoy = hoyDia();
+  items.forEach(it => {
+    if (!it || typeof it.titulo !== 'string' || !it.titulo.trim()) return;
+    const dia = /^\d{4}-\d{2}-\d{2}$/.test(it.dia || '') ? it.dia : null;
+    const t = {
+      id:uid(), titulo:it.titulo.trim(), ambito:inboxGroup(it.grupo),
+      prioridad: it.urgencia in RANK ? it.urgencia : null,
+      deadline: it.plazo && Number.isFinite(new Date(it.plazo).getTime()) ? it.plazo : null,
+      enHoy: !(dia && dia > hoy), completada:false, completadaEn:null,
+      dia, diaAplicada: !(dia && dia > hoy),
+      alarma:{ activa:false, fechaHora:null, disparada:false }, manual:false,
+      fechaCreacion: it.at || new Date().toISOString(), orden:0,
+    };
+    tasks.push(t); placeByRule(t);
+  });
+  save(); render();
+}
+async function toggleInbox() {
+  if (inboxOn()) {
+    lsSet(K.buzon, '0');
+    fetch(`${INBOX_API.pull}?code=${syncCode()}`, { method:'DELETE' }).catch(() => {});
+  } else {
+    lsSet(K.buzon, '1'); pullInbox(true, true);
+  }
+  renderInboxInfo();
+}
+function renderInboxInfo() {
+  const on = inboxOn();
+  document.getElementById('inboxInfo').textContent = on
+    ? 'Activo: las tareas que se envíen con la llave del buzón llegan a este dispositivo al abrir la app. La llave solo permite agregar tareas, no leerlas. Al desactivarlo se borra lo que no haya llegado.'
+    : 'Permite agregar tareas a este dispositivo desde otros programas, con una llave que solo sirve para agregar.';
+  document.getElementById('inboxBtn').textContent = on ? 'Desactivar' : 'Activar';
+  document.getElementById('inboxCopy').style.display = on ? '' : 'none';
+}
+async function copyInboxKey() {
+  const b = document.getElementById('inboxCopy');
+  try { await navigator.clipboard.writeText(location.origin + '\n' + await inboxToken() + '\n'); b.textContent = 'Copiada'; }
+  catch(e) { b.textContent = 'No se pudo copiar'; }
+  setTimeout(() => { b.textContent = 'Copiar llave del buzón'; }, 2000);
+}
+
 // ─── HOJA DE ALARMA: posponer / hecho ────────────────────────────
 let alId = null;
 function openAlarmSheet(id) {
@@ -1470,13 +1562,14 @@ if ('serviceWorker' in navigator) {
 
 function tick() {
   retrySnapshot();
+  pullInbox();
   applyPendingSnoozes();
   syncAlarmas();
   checkAlarmas();
   if (purgeCompleted() | aplicarProgramadas()) { save(); render(); }
 }
 setInterval(tick, 20000);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) { tick(); checkAvisoDiario(); } });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { pullInbox(Date.now() - inboxLast > 15000); tick(); checkAvisoDiario(); } });
 
 // ─── TECLADO ─────────────────────────────────────────────────────
 document.addEventListener('keydown', e => {
@@ -1566,6 +1659,7 @@ applyPendingSnoozes().then(() => {
   if (id) { history.replaceState(null, '', location.pathname); openAlarmSheet(id); }
 });
 if (lsGet(K.push) === '1') enablePush().then(syncAlarmas);
+pullInbox(true);
 checkAvisoDiario();
 if (!lsGet(K.onb)) {
   if (esPrimeraVez) startOnboarding(true);

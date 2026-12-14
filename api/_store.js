@@ -9,6 +9,8 @@
 //   tareas:alarm:<code>   hash taskId → { at, titulo, msgId, shown, fired }
 //   tareas:pending        set de códigos con alarmas sin encolar
 //   tareas:snap:<token>   instantánea de HOY para el widget del Mac (solo lectura)
+//   tareas:inbox:<token>  lista de tareas por agregar que llegan desde fuera (buzón)
+//   tareas:inboxon:<token> marca de buzón activado por el dispositivo
 //
 // El <code> (32 hex) lo genera cada dispositivo y es su única credencial:
 // quien lo tenga puede ver y programar las alarmas de ese dispositivo. Nada de
@@ -32,7 +34,9 @@ export const keys = {
   // lejos que su ventana de 24 h). Lo recorre el cron diario; así no hace
   // falta SCAN sobre toda la base.
   pending: 'tareas:pending',
-  snap: (token) => `tareas:snap:${token}`
+  snap: (token) => `tareas:snap:${token}`,
+  inbox: (token) => `tareas:inbox:${token}`,
+  inboxOn: (token) => `tareas:inboxon:${token}`
 };
 
 export function upstash() {
@@ -64,6 +68,14 @@ export const validToken = (t) => TOKEN_RE.test(String(t || '').trim().toLowerCas
 // código. El cliente calcula lo mismo (index.html, readToken) para mostrarlo.
 export async function readToken(code) {
   const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('tareas-lectura:' + code));
+  return Array.from(new Uint8Array(d), b => b.toString(16).padStart(2, '0')).join('');
+}
+
+// Llave del buzón, derivada del código con otra sal: quien la tenga solo puede
+// dejar tareas en el buzón, no leerlas ni deducir el código ni el token de
+// lectura. El cliente calcula lo mismo (index.html, inboxToken).
+export async function inboxToken(code) {
+  const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('tareas-buzon:' + code));
   return Array.from(new Uint8Array(d), b => b.toString(16).padStart(2, '0')).join('');
 }
 
